@@ -331,7 +331,7 @@ function script.update(dt)
             local rearDamage = turboshaftRear:update(dt)
 
             -- Update controller channels for front turbine
-            Data.controllerInputs[13] = helpers.mapRange(turboshaftFront.throttle, config.turbojet.minThrottle, 1, 0, 1, true)
+            Data.controllerInputs[13] = turboshaftFront.throttle
             Data.controllerInputs[14] = turboshaftFront.fuelSystem.actualFuelFlow / turboshaftFront.fadec.maxFuelFlow
             Data.controllerInputs[15] = ((turboshaftFront.gasTurbine.angularSpeed * 60 / (2 * math.pi)) or 0) * (10000 / 45000)
             Data.controllerInputs[16] = turboshaftFront.fuelSystem.pumpEnabled and 1 or 0
@@ -339,7 +339,7 @@ function script.update(dt)
             Data.controllerInputs[18] = frontDamage
 
             -- Update controller channels for rear turbine
-            Data.controllerInputs[8] = helpers.mapRange(turboshaftRear.throttle, config.turbojet.minThrottle, 1, 0, 1, true)
+            Data.controllerInputs[8] = turboshaftRear.throttle
             Data.controllerInputs[9] = turboshaftRear.fuelSystem.actualFuelFlow / turboshaftRear.fadec.maxFuelFlow
             Data.controllerInputs[10] = ((turboshaftRear.gasTurbine.angularSpeed * 60 / (2 * math.pi)) or 0) * (10000 / 45000)
             Data.controllerInputs[11] = turboshaftRear.fuelSystem.pumpEnabled and 1 or 0
@@ -390,7 +390,7 @@ function script.update(dt)
             turboshaftFront:update(dt)
 
             -- Update controller channels
-            Data.controllerInputs[8] = helpers.mapRange(turboshaftFront.throttle, config.turbojet.minThrottle, 1, 0, 1, true)
+            Data.controllerInputs[8] = turboshaftFront.throttle
             Data.controllerInputs[9] = helpers.mapRange(turboshaftFront.outputTorque, 0, 2000, 0, 1, true)
             Data.controllerInputs[10] = turboshaftFront.outputRPM / 2.5
             Data.controllerInputs[11] = turboshaftFront.afterburner.throttleAfterburner
