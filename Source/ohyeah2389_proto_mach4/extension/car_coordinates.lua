@@ -26,8 +26,8 @@ local config = {
         fadePower = 4,
         length = 2,
     },
-    turbineExhaustGlowMesh = "Thruster.001_SUB1",
-    turbineDamageGlowMesh = "Thruster.001_SUB0"
+    turbineExhaustGlowMesh = "ThrusterCore",
+    turbineDamageGlowMesh = "ThrusterPiping"
 }
 
 return config
