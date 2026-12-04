@@ -5,7 +5,7 @@
 DEBUG = false
 
 -- set up globals
-Physics = ac.getCarPhysics(0) or {}
+Physics = ac.getCarPhysics(car.index) or {}
 Config = require("car_coordinates")
 
 -- load and instantiate car-specific display code
@@ -45,7 +45,7 @@ local function mapRange(n, start, stop, newStart, newStop, withinBounds)
 end
 
 local function sound(eventName, position, direction, up, volume, interiorMult, autoStart)
-    local audio = ac.AudioEvent("/cars/" .. ac.getCarID(0) .. "/" .. eventName, true, true)
+    local audio = ac.AudioEvent("/cars/" .. ac.getCarID(car.index) .. "/" .. eventName, true, true)
     audio.cameraInteriorMultiplier = interiorMult or 0.5
     audio.volume = volume or 0.8
     audio:setPosition(position, direction or vec3(0, 1, 0), up or vec3(0, 0, -1))
