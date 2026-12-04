@@ -167,6 +167,69 @@ local function updateTurbineAudio(turbine, rpm, throttle, afterburner, damage, f
 end
 
 
+-- MARK: Online Sync
+local sim = ac.getSim()
+local turbineNames = { "rear", "left", "right", "front" }
+local syncChannels = { "rpm", "throttle", "afterburner", "damage" }
+local syncEpsilon = { rpm = 200, throttle = 0.02, afterburner = 0.02, damage = 0.02 }
+local remoteTarget, remoteShown = {}, {}
+for i = 1, #turbineNames do
+    remoteTarget[i], remoteShown[i] = {}, {}
+    for c = 1, #syncChannels do
+        remoteTarget[i][syncChannels[c]], remoteShown[i][syncChannels[c]] = 0, 0
+    end
+end
+
+local sendTurbines, getTurbinePayload = ac.OnlineEvent({
+    ac.StructItem.key("t180.turbines"),
+    rpm = ac.StructItem.array(ac.StructItem.half(), 4),
+    throttle = ac.StructItem.array(ac.StructItem.unorm8(), 4),
+    afterburner = ac.StructItem.array(ac.StructItem.unorm8(), 4),
+    damage = ac.StructItem.array(ac.StructItem.unorm8(), 4),
+}, function(sender, message)
+    if not sender or sender.index ~= car.index then return end
+    for i = 1, #turbineNames do
+        local target, idx = remoteTarget[i], i - 1
+        for c = 1, #syncChannels do
+            local channel = syncChannels[c]
+            target[channel] = message[channel][idx]
+        end
+    end
+end)
+
+local turbinePayload = getTurbinePayload()
+local turbineSyncDirty, turbineSyncTimer = false, 0
+
+local function syncTurbines(dt)
+    if car.isRemote and not sim.isReplayActive then
+        for i = 1, #turbineNames do
+            local shown, target = remoteShown[i], remoteTarget[i]
+            for c = 1, #syncChannels do
+                local channel = syncChannels[c]
+                shown[channel] = math.applyLag(shown[channel], target[channel], 0.2, dt)
+            end
+            setTurbineData(turbineData[turbineNames[i]], shown.throttle, 0, shown.rpm, 1, shown.afterburner, shown.damage)
+        end
+        return
+    end
+    if not sim.isOnlineRace or sim.isReplayActive then return end
+    for i = 1, #turbineNames do
+        local data, idx = turbineData[turbineNames[i]], i - 1
+        for c = 1, #syncChannels do
+            local channel = syncChannels[c]
+            local value = data[channel] or 0
+            if math.abs(turbinePayload[channel][idx] - value) > syncEpsilon[channel] then
+                turbinePayload[channel][idx], turbineSyncDirty = value, true
+            end
+        end
+    end
+    turbineSyncTimer = turbineSyncTimer + dt
+    if turbineSyncDirty and turbineSyncTimer > 0.25 and sendTurbines(nil, true) then
+        turbineSyncDirty, turbineSyncTimer = false, 0
+    end
+end
+
+
 -- MARK: Initialization
 
 -- Turbine audio
@@ -275,6 +338,8 @@ function script.update(dt)
             )
         end
     end
+
+    syncTurbines(dt)
 
     -- Audio systems
     for name, turbine in pairs(turbines) do
