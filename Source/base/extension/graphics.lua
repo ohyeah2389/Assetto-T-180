@@ -403,10 +403,12 @@ function script.update(dt)
     jumpJack.rearLast = jumpJackRear
 
     -- Run display if needed
-    displayUpdateAccumulator = displayUpdateAccumulator + dt
-    if displayUpdateAccumulator > displayUpdateRate then
-        Display:update()
-        displayUpdateAccumulator = 0
+    if car.nodeIndex == 0 then -- closest to camera only
+        displayUpdateAccumulator = displayUpdateAccumulator + dt
+        if displayUpdateAccumulator > displayUpdateRate then
+            Display:update()
+            displayUpdateAccumulator = 0
+        end
     end
 
     -- Debug output
