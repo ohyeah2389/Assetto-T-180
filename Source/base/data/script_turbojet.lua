@@ -40,6 +40,7 @@ function turbojet:initialize(params)
     self.targetThrottleAfterburner = 0.0
     self.thrust = 0.0
     self.thrustAfterburner = 0.0
+    self.appliedLocalForce = vec3(0, 0, 0)
     self.fuelPumpEnabled = true
     self.bleedBoost = 0.0
     self.heatFrame = Sim.ambientTemperature + 273.15
@@ -83,6 +84,7 @@ function turbojet:reset()
     self.targetThrottleAfterburner = 0.0
     self.thrust = 0.0
     self.thrustAfterburner = 0.0
+    self.appliedLocalForce = vec3(0, 0, 0)
     self.bleedBoost = 0.0
     self.heatFrame = Sim.ambientTemperature + 273.15
     self.heatCore = Sim.ambientTemperature + 273.15
@@ -126,7 +128,8 @@ function turbojet:update(dt)
 
     -- Main thrust calculation
     local coreThrust = self.shaft.angularSpeed * config.turbojet.thrustMultiplier * self.throttle * speedThrustMultiplier * (self.fuelPumpEnabled and 1 or 0)
-    ac.addForce(self.thrustApplicationPoint, true, vec3(0, 0, coreThrust), true)
+    local applied = vec3(0, 0, coreThrust)
+    ac.addForce(self.thrustApplicationPoint, true, applied, true)
     self.thrust = coreThrust * cosineDropoff
 
     -- Turbine torque application from itself
@@ -143,7 +146,9 @@ function turbojet:update(dt)
     end
 
     -- Apply thrust to car
-    ac.addForce(self.thrustApplicationPoint, true, thrustVector * (self.fuelPumpEnabled and 1 or 0), true)
+    local burnerForce = thrustVector * (self.fuelPumpEnabled and 1 or 0)
+    ac.addForce(self.thrustApplicationPoint, true, burnerForce, true)
+    self.appliedLocalForce = applied + burnerForce
 
     -- Bleed pressure from turbine engine (only for single engine interacting with piston engine)
     local bleedCoolingFrame = 0

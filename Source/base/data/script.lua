@@ -175,6 +175,14 @@ function script.reset()
     if activeSusp then
         activeSusp:reset()
     end
+
+    aiDriver:reset()
+end
+
+local function engineWorldForce(engine)
+    local force = engine and engine.appliedLocalForce
+    if not force then return vec3(0, 0, 0) end
+    return car.side * force.x + car.up * force.y + car.look * force.z
 end
 
 -- Run a manual reset on script start before registering the loop to clear out all systems and to check their resets work
@@ -184,9 +192,10 @@ script.reset()
 ---@diagnostic disable-next-line: duplicate-set-field
 function script.update(dt)
     local controlPedal = 1 - (Data.clutch or 0)
+    local aiCommand = nil
 
-    if car.index ~= 0 then -- If car is AI-controlled (not the player car) then...
-        aiDriver:update(dt) -- ...run the AI control system
+    if car.isAIControlled then -- If car is AI-controlled (not the player car) then...
+        aiCommand = aiDriver:update(dt) -- ...run the AI control system
     else -- Car must be the player's, so...
         -- Prime controls table with current inputs
         controls.update()
@@ -213,33 +222,42 @@ function script.update(dt)
 
     -- If we're off the ground (no wheels have load), then decrease the main throttle, otherwise car will pitch down too much in flight
     local wheelsOnGroundMultiplier = math.remap(math.saturateN(Data.wheels[0].load + Data.wheels[1].load + Data.wheels[2].load + Data.wheels[3].load), 0, 1, 0.5, 1)
+    if aiCommand then
+        wheelsOnGroundMultiplier = aiDriver.onRibbon and 1 or 0.5
+    end
 
     -- Run turbojet system if we have one
     if config.turbojet.present then
         if config.turbojet.type == "single" and turbojetCenter then
-            -- Determine throttle
-            local driftAngle = math.atan2(Data.localVelocity.x, Data.localVelocity.z) * helpers.mapRange(Data.speedKmh, 2, 20, 0.1, 1, true)
-            local baseThrottle = helpers.mapRange(Data.gas * helpers.mapRange(math.abs(driftAngle), math.rad(config.turbojet.helperStartAngle), math.rad(config.turbojet.helperEndAngle), 0, 1, true), 0, 1, config.turbojet.minThrottle, 1, true)
-            local clutchDepressed = (1 - Data.clutch) > 0.01 and not (car.isInPit or Sim.isInMainMenu)
-            local clutchFactor = (clutchDepressed and (1 - Data.clutch) or 0) ^ 0.2
-            local gasFactor = Data.gas * 0.4
-            if cornerTurbineOnClutch.value ~= 0 then
-                baseThrottle = math.max(baseThrottle, clutchFactor)
-            end
-            baseThrottle = math.min(math.max(baseThrottle, gasFactor), 1) * (turbojetCenter.fuelPumpEnabled and 1 or 0)
-
-            -- Set throttles
-            if controls.turbine.burner:down() and turbojetCenter.fuelPumpEnabled then
-                turbojetCenter.targetThrottle = 1
-                if turbojetCenter.throttle > 0.9 then
-                    turbojetCenter.targetThrottleAfterburner = 1
-                else
-                    turbojetCenter.targetThrottleAfterburner = 0
-                end
+            local fuel = turbojetCenter.fuelPumpEnabled and 1 or 0
+            if aiCommand then
+                turbojetCenter.targetThrottle = aiCommand.throttle * wheelsOnGroundMultiplier * fuel
+                turbojetCenter.targetThrottleAfterburner = (aiCommand.afterburner or 0) * fuel
             else
-                local clutchAfterburner = (cornerTurbineOnClutch.value ~= 0 and clutchFactor > 0.95) and (cornerAfterburnerLevel.value / 10) or 0
-                turbojetCenter.targetThrottleAfterburner = clutchAfterburner * (turbojetCenter.fuelPumpEnabled and 1 or 0)
-                turbojetCenter.targetThrottle = baseThrottle * wheelsOnGroundMultiplier
+                -- Determine throttle
+                local driftAngle = math.atan2(Data.localVelocity.x, Data.localVelocity.z) * helpers.mapRange(Data.speedKmh, 2, 20, 0.1, 1, true)
+                local baseThrottle = helpers.mapRange(Data.gas * helpers.mapRange(math.abs(driftAngle), math.rad(config.turbojet.helperStartAngle), math.rad(config.turbojet.helperEndAngle), 0, 1, true), 0, 1, config.turbojet.minThrottle, 1, true)
+                local clutchDepressed = (1 - Data.clutch) > 0.01 and not (car.isInPit or Sim.isInMainMenu)
+                local clutchFactor = (clutchDepressed and (1 - Data.clutch) or 0) ^ 0.2
+                local gasFactor = Data.gas * 0.4
+                if cornerTurbineOnClutch.value ~= 0 then
+                    baseThrottle = math.max(baseThrottle, clutchFactor)
+                end
+                baseThrottle = math.min(math.max(baseThrottle, gasFactor), 1) * fuel
+
+                -- Set throttles
+                if controls.turbine.burner:down() and turbojetCenter.fuelPumpEnabled then
+                    turbojetCenter.targetThrottle = 1
+                    if turbojetCenter.throttle > 0.9 then
+                        turbojetCenter.targetThrottleAfterburner = 1
+                    else
+                        turbojetCenter.targetThrottleAfterburner = 0
+                    end
+                else
+                    local clutchAfterburner = (cornerTurbineOnClutch.value ~= 0 and clutchFactor > 0.95) and (cornerAfterburnerLevel.value / 10) or 0
+                    turbojetCenter.targetThrottleAfterburner = clutchAfterburner * fuel
+                    turbojetCenter.targetThrottle = baseThrottle * wheelsOnGroundMultiplier
+                end
             end
 
             -- Update turbine
@@ -259,10 +277,19 @@ function script.update(dt)
             Data.controllerInputs[22] = turbojetCenter.heatFrame
         elseif config.turbojet.type == "dual" and turbojetLeft and turbojetRight then
             -- Set throttles
-            turbojetLeft.targetThrottle = math.clamp(Data.gas + helpers.mapRange(Data.steer, 0, 0.4, 0, 0.5, true) - helpers.mapRange(Data.steer, -0.4, 0, 0.25, 0, true), config.turbojet.minThrottle, 1)
-            turbojetRight.targetThrottle = math.clamp(Data.gas + helpers.mapRange(Data.steer, -0.4, 0, 0.5, 0, true) - helpers.mapRange(Data.steer, 0, 0.4, 0, 0.25, true), config.turbojet.minThrottle, 1)
-            turbojetLeft.targetThrottleAfterburner = helpers.mapRange(turbojetLeft.targetThrottle, 0.5, 1.0, 0.0, 1.0, true)
-            turbojetRight.targetThrottleAfterburner = helpers.mapRange(turbojetRight.targetThrottle, 0.5, 1.0, 0.0, 1.0, true)
+            local gas = aiCommand and aiCommand.gas or Data.gas
+            local steer = aiCommand and aiCommand.steer or Data.steer
+            turbojetLeft.targetThrottle = math.clamp(gas + helpers.mapRange(steer, 0, 0.4, 0, 0.5, true) - helpers.mapRange(steer, -0.4, 0, 0.25, 0, true), config.turbojet.minThrottle, 1)
+            turbojetRight.targetThrottle = math.clamp(gas + helpers.mapRange(steer, -0.4, 0, 0.5, 0, true) - helpers.mapRange(steer, 0, 0.4, 0, 0.25, true), config.turbojet.minThrottle, 1)
+            if aiCommand then
+                turbojetLeft.targetThrottle = turbojetLeft.targetThrottle * wheelsOnGroundMultiplier
+                turbojetRight.targetThrottle = turbojetRight.targetThrottle * wheelsOnGroundMultiplier
+                turbojetLeft.targetThrottleAfterburner = aiCommand.afterburner or 0
+                turbojetRight.targetThrottleAfterburner = aiCommand.afterburner or 0
+            else
+                turbojetLeft.targetThrottleAfterburner = helpers.mapRange(turbojetLeft.targetThrottle, 0.5, 1.0, 0.0, 1.0, true)
+                turbojetRight.targetThrottleAfterburner = helpers.mapRange(turbojetRight.targetThrottle, 0.5, 1.0, 0.0, 1.0, true)
+            end
 
             -- Update turbines
             turbojetLeft.fuelPumpEnabled = state.turbine.fuelPumpEnabled
@@ -323,8 +350,13 @@ function script.update(dt)
             end
 
             -- Set turbine throttles
-            turboshaftFront.throttle = math.clamp(Data.gas + (ac.isControllerGearUpPressed() and 0.75 or 0) - overLimitFront, 0, 1)
-            turboshaftRear.throttle = math.clamp(Data.gas + (ac.isControllerGearDownPressed() and 0.75 or 0) - overLimitRear, 0, 1)
+            if aiCommand then
+                turboshaftFront.throttle = (aiCommand.throttle or 0) * wheelsOnGroundMultiplier
+                turboshaftRear.throttle = (aiCommand.throttle or 0) * wheelsOnGroundMultiplier
+            else
+                turboshaftFront.throttle = math.clamp(Data.gas + (ac.isControllerGearUpPressed() and 0.75 or 0) - overLimitFront, 0, 1)
+                turboshaftRear.throttle = math.clamp(Data.gas + (ac.isControllerGearDownPressed() and 0.75 or 0) - overLimitRear, 0, 1)
+            end
 
             -- Update turbines and get damage values
             local frontDamage = turboshaftFront:update(dt)
@@ -386,7 +418,7 @@ function script.update(dt)
             turboshaftFront.feedbackTorque = frontFeedback
             turboshaftRear.feedbackTorque = rearFeedback
         elseif turboshaftFront and drivetrainRear then
-            turboshaftFront.throttle = Data.gas
+            turboshaftFront.throttle = aiCommand and ((aiCommand.throttle or 0) * wheelsOnGroundMultiplier) or Data.gas
             turboshaftFront:update(dt)
 
             -- Update controller channels
@@ -433,6 +465,7 @@ function script.update(dt)
 
     -- Decrease downforce if the ride height is TOO low (stalling, combats "clipping")
     local suctionStalling = math.clamp(math.remap(rideHeightSensor, 0.4, 0.5, 0, 1), -1, 1) * (rideHeightSensor == -1 and 0 or 1)
+    if aiCommand then suctionStalling = math.max(suctionStalling, 0) end
 
     -- Starting level of downforce
     local aeroForceBase = -150
@@ -453,7 +486,18 @@ function script.update(dt)
     local aeroForce = aeroForceBase * velocityMagnitude * cosineDropoff * suctionMult * suctionStalling
 
     -- Apply the downforce to the car
+    local downforceWorld = car.up * aeroForce
     ac.addForce(vec3(0, 0, 0), true, vec3(0, aeroForce, 0), true)
+
+    if aiCommand then
+        local thrustWorld = engineWorldForce(turbojetCenter)
+            + engineWorldForce(turbojetLeft)
+            + engineWorldForce(turbojetRight)
+            + engineWorldForce(turboshaftFront)
+            + engineWorldForce(turboshaftRear)
+            + engineWorldForce(turbothrusterCenter)
+        aiDriver:applyForces(dt, downforceWorld, thrustWorld)
+    end
 
     local jet = turbojetCenter or turbojetLeft
     local coreThrust = (jet and jet.thrust or 0) + (turbojetRight and turbojetRight.thrust or 0)

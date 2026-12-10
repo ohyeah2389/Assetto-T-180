@@ -18,6 +18,7 @@ function Turboshaft:initialize(turbineId)
     self.fuelPumpEnabled = true
     self.feedbackTorque = 0.0
     self.afterburnerThrust = 0.0
+    self.appliedLocalForce = vec3(0, 0, 0)
     self.warnings = {}
     self.cautions = {}
 
@@ -399,7 +400,9 @@ function Turboshaft:update(dt)
     end
 
     -- Only apply force if all values are valid
+    local applied = vec3(0, 0, 0)
     if totalThrust ~= 0 then
+        applied = thrustVector
         ac.addForce(
             applicationPoint,
             true, -- position is local
@@ -435,7 +438,9 @@ function Turboshaft:update(dt)
             afterburnerVector,
             true  -- force is local
         )
+        applied = applied + afterburnerVector
     end
+    self.appliedLocalForce = applied
 
     -- Store exhaust conditions for debugging
     self.exhaustThrust.lastThrust = totalThrust

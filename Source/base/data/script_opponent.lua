@@ -1,354 +1,472 @@
 -- T-180 CSP Physics Script - Opponent Physics Module
 -- Authored by ohyeah2389
 
--- Settings
-local accelRiseHz = 30
-local accelFallHz = 30
-local speedRiseHz = 1
-local speedFallHz = 15
-local driftGain = 1.0
-local frontSteerGain = 0.6
-local steerDirBlend = 0.2 -- 0 = chassis look, 1 = velocity
+local config = require("car_config")
+local gravAccel = 9.81
+local gravityVector = vec3(0, -gravAccel, 0)
 
-local PID = require("pid_v2")
-local helpers = require("script_helpers")
+-- vertical controls
+local rideHeight = 0.05
+local rideHz = 15.0
+local rideDampRatio = 1.0
+local rideStabilization = 0 -- m/s^2
 
-local Wheel = class("Wheel")
+-- rotational controls
+local attitudeHz = 2.0
+local attitudeDampRatio = 1.0
+local attitudeLimit = 400 -- rad/s^2
 
-function Wheel:initialize(wheelIndex)
-    self.wheelIndex = wheelIndex
-    self.liftPID = PID({
-        kP = 200000.0,
-        kI = 0.0,
-        kD = 0.15,
-        minOutput = 0.0,
-        maxOutput = 80000,
-    })
+-- tire suspension
+local tireVerticalRate = 200000 -- N/m
+local tireVerticalDamp = 2000 -- N per m/s
+
+-- misc
+local topSpeedKmh = 1000
+local mu = 12.0
+local rpmLag = 0.05 -- s
+
+-- edge avoidance
+local trackEdgeWidth = 2.0
+local trackEdgeRate = 10
+
+-- drift controls
+local driftDegreesPerG = 8.5
+local driftRate = 5
+
+-- wander controls
+local wanderLength = 200 -- m between noise peaks
+local wanderRadius = 100 -- m max corner radius to not wander
+
+local genome = {
+    maxAccel = {
+        base = 20,
+        spread = 2.5,
+        skill = 0.5,
+    },
+    maxBrake = {
+        base = 30,
+        spread = 5,
+        skill = 0.5,
+    },
+    cornerAccel = {
+        base = 60,
+        spread = 5,
+        skill = 0.5,
+        aggression = 0.3,
+    },
+    speedRate = {
+        base = 2.5,
+        spread = 0.5,
+        aggression = 0.5,
+    },
+    centerRate = {
+        base = 1.0,
+        spread = 0.2,
+        skill = 0.5,
+    },
+    previewSeconds = {
+        base = 0.25,
+        spread = 0.05,
+        skill = 0.3,
+    },
+    burnerDegrees = {
+        base = 40,
+        spread = 10,
+        aggression = -0.5,
+    },
+    wanderWidth = {
+        base = 0.4,
+        spread = 0.2,
+        skill = -0.2,
+    },
+}
+
+-- generates variating traits for each driver, biased based on skill and aggro level
+local function express(genes)
+    local skill = car.aiLevel >= 0 and car.aiLevel * 2 - 1 or 0
+    local aggression = car.aiAggression >= 0 and car.aiAggression / 0.95 * 2 - 1 or 0
+    local traits = {}
+    for name, g in pairs(genes) do
+        local gene = math.seededRandom(name .. car.index) * 2 - 1 + skill * (g.skill or 0) + aggression * (g.aggression or 0)
+        traits[name] = g.base + g.spread * math.clamp(gene, -1, 1)
+    end
+    return traits
 end
 
-function Wheel:update(dt, steeringAngle, inputGas, inputBrake)
-    local wheelData = Data.wheels[self.wheelIndex]
+local traits = express(genome)
+local maxAccel = traits.maxAccel
+local maxBrake = traits.maxBrake
+local cornerAccel = traits.cornerAccel
+local speedRate = traits.speedRate
+local centerRate = traits.centerRate
+local previewSeconds = traits.previewSeconds
+local burnerDegrees = traits.burnerDegrees
+local wanderWidth = traits.wanderWidth
 
-    -- Suspension
-    local height = physics.raycastTrack(wheelData.position, -Data.up, 2)
-    if height == -1 then height = 2 end
-    local liftStrength = self.liftPID:update(0.4, height, dt)
-    ac.addHubForce2(self.wheelIndex, wheelData.position - (-wheelData.up * 0.4), Data.up * liftStrength)
+--MARK: Helpers
 
-    -- Convert steering angle to radians
-    local steerRad = math.rad(steeringAngle or 0)
-    local cosSteer = math.cos(steerRad)
-    local sinSteer = math.sin(steerRad)
-
-    -- Calculate wheel facing vectors
-    local wheelSide = Data.side * cosSteer - Data.look * sinSteer
-    local wheelLook = Data.side * sinSteer + Data.look * cosSteer
-
-    -- Calculate velocity in the wheel's frame
-    local localVel = vec3(
-        wheelData.velocity:dot(wheelSide),
-        wheelData.velocity:dot(Data.up),
-        wheelData.velocity:dot(wheelLook)
-    )
-
-    -- Grip and drive forces in the wheel's frame
-    local gripForce = -localVel.x * 300 * math.clamp(Data.gForces.y, 1, 4)
-    local driveForce = (5000 * inputGas) + (-localVel.z * 400 * inputBrake)
-
-    -- Convert to world space from the steered wheel frame
-    local forceWorld = wheelSide * gripForce + wheelLook * driveForce
-    ac.addHubForce2(self.wheelIndex, wheelData.position, forceWorld * (physics.raycastTrack(wheelData.position, -Data.up, 0.45) > -1 and 1 or 0))
-
-    -- Debug: facing (green), grip force (red)
-    ac.drawDebugArrow(wheelData.position, wheelData.position + wheelLook * 0.5, rgbm(0, 1, 0, 1))
-    ac.drawDebugArrow(wheelData.position, wheelData.position + wheelSide * gripForce * 0.0002, rgbm(1, 0, 0, 1))
-
-    return height, liftStrength
+local box
+local function gearbox()
+    if box then return box end
+    local drive = ac.INIConfig.carData(car.index, "drivetrain.ini")
+    local ratios, count = {}, drive:get("GEARS", "COUNT", 6)
+    for i = 1, count do ratios[i] = drive:get("GEARS", "GEAR_" .. i, 1) end
+    box = {
+        ratios = ratios,
+        final = drive:get("GEARS", "FINAL", 1),
+        up = drive:get("AUTO_SHIFTER", "UP", 19500),
+        down = drive:get("AUTO_SHIFTER", "DOWN", 13000),
+        idle = ac.INIConfig.carData(car.index, "engine.ini"):get("ENGINE_DATA", "MINIMUM", 2400),
+        limit = ac.INIConfig.carData(car.index, "engine.ini"):get("ENGINE_DATA", "LIMITER", 20000),
+        radius = ac.INIConfig.carData(car.index, "tyres.ini"):get("FRONT", "RADIUS", 0.395),
+    }
+    return box
 end
+
+local function engineRPM(speed, gear)
+    local d = gearbox()
+    local wheel = speed / d.radius
+    local function at(g) return math.abs(wheel) * d.ratios[g] * d.final * 60 / (2 * math.pi) end
+    local rpm = at(gear)
+    if rpm > d.up and gear < #d.ratios then
+        gear, rpm = gear + 1, at(gear + 1)
+    elseif rpm < d.down and gear > 1 then
+        gear, rpm = gear - 1, at(gear - 1)
+    end
+    return math.clamp(math.max(rpm, d.idle), 0, d.limit > 0 and d.limit or rpm), gear
+end
+
+local function safeUnitVector(v)
+    local len = v:length()
+    if len < 1e-6 then return nil end
+    return v * (1 / len)
+end
+
+local function tireSuspension(normal)
+    local lift = 0.5
+    for i = 0, 3 do
+        local w = Data.wheels[i]
+        local dist = physics.raycastTrack(w.position + normal * lift, normal * -1, lift + 2)
+        if dist >= 0 then
+            local force = (0.4 - (dist - lift)) * tireVerticalRate - w.velocity:dot(normal) * tireVerticalDamp
+            ac.addHubForce2(i, w.position, normal * math.max(force, 0))
+        end
+    end
+end
+
+local function cornerSpeed(curvature)
+    return math.min(topSpeedKmh / 3.6, math.sqrt(cornerAccel / math.max(math.abs(curvature), 1e-6)))
+end
+
+local function wheelHit(origin, hint)
+    local lift = 0.5
+    local hitPos = vec3()
+    local hitNor = vec3()
+    if physics.raycastTrack((origin + hint * lift), (hint * -1), (lift + 5), hitPos, hitNor) < 0 then return nil end
+    local hitNorSafe = safeUnitVector(hitNor)
+    if not hitNorSafe then return nil end
+    if hitNorSafe:dot(hint) < 0 then hitNorSafe = hitNorSafe * -1 end
+    if hitNorSafe:dot(hint) < 0.7 then return nil end
+    return vec3(hitPos.x, hitPos.y, hitPos.z), hitNorSafe
+end
+
+local function planeNormal(pts, hint)
+    if #pts < 3 then return nil end
+    local x, y, z = 0, 0, 0
+    for i = 1, #pts do
+        local a = pts[i]
+        local b = pts[i % #pts + 1]
+        x = x + (a.y - b.y) * (a.z + b.z)
+        y = y + (a.z - b.z) * (a.x + b.x)
+        z = z + (a.x - b.x) * (a.y + b.y)
+    end
+    local n = safeUnitVector(vec3(x, y, z))
+    if n and n:dot(hint) < 0 then n = n * -1 end
+    if not n or n:dot(hint) < 0.35 then return nil end
+    return n
+end
+
+local box
+local function inertia(mass)
+    box = box or ac.INIConfig.carData(car.index, "car.ini"):get("BASIC", "INERTIA", vec3(1.5, 0.8, 3.8))
+    local k = mass / 12
+    return vec3(k * (box.y ^ 2 + box.z ^ 2), k * (box.x ^ 2 + box.z ^ 2), k * (box.x ^ 2 + box.y ^ 2))
+end
+
+--MARK: Opponent
 
 local Opponent = class("Opponent")
 
-function Opponent:initialize(params)
-    params = params or {}
-    self.wheel_FL = Wheel(ac.Wheel.FrontLeft)
-    self.wheel_FR = Wheel(ac.Wheel.FrontRight)
-    self.wheel_RL = Wheel(ac.Wheel.RearLeft)
-    self.wheel_RR = Wheel(ac.Wheel.RearRight)
-
-    self.steerPID = PID({
-        kP = 1.0,
-        kI = 0.0,
-        kD = 0.1,
-        derivativeOnMeasurement = true,
-        dampingFactor = 0.05,
-    })
-
-    self.driftPID = PID({
-        kP = 0.2,
-        kI = 0,
-        kD = 0.02,
-        minOutput = -1,
-        maxOutput = 1,
-        dampingFactor = 0,
-    })
-
-    self.filteredSpeedWant = 0.0
-    self.filteredAccelWant = 0.0
+function Opponent:initialize()
+    self.normal = nil
+    self.progress = nil
+    self.frame = nil
+    self.accelLong, self.accelLat = 0, 0
+    self.driftAngle = 0
+    self.gear = 1
+    self.wheelSpeed = nil
+    self.onTrack = false
+    self.command = {
+        gas = 0,
+        brake = 0,
+        steer = 0,
+        throttle = 0,
+        afterburner = 0
+    }
 end
 
-function Opponent:updateSteer(steerInput, dt)
-    local driftAngleRad = math.atan2(Data.localVelocity.x, Data.localVelocity.z) * helpers.mapRange(car.speedKmh, 2, 20, 0, 1, true)
-    local steerNormalized = math.clamp(-steerInput, -1, 1)
-    local driftOffset = self.driftPID:update(steerNormalized * -driftGain, driftAngleRad, dt)
-
-    local driftDeg = math.deg(driftAngleRad)
-    local frontAngle = driftDeg + steerNormalized * frontSteerGain * 180
-    local rearAngle = driftDeg + driftOffset * 180
-
-    if DEBUG then
-        ac.debug("opponent.driftAngle", driftAngleRad, -math.pi, math.pi, 3)
-        ac.debug("opponent.driftOffset", driftOffset, -1, 1, 3)
-        ac.debug("opponent.frontAngle", frontAngle, -180, 180, 3)
-        ac.debug("opponent.rearAngle", rearAngle, -180, 180, 3)
+function Opponent:track()
+    local length = math.max(sim.trackLengthM or 1, 1)
+    local p = self.progress
+    if p then
+        local here = ac.trackProgressToWorldCoordinate(p % 1)
+        local offset = car.position - here
+        local t = safeUnitVector(ac.trackProgressToWorldCoordinate(p + 6 / length) - here)
+        if t and offset:length() < 40 then
+            self.progress = ((p + offset:dot(t) / length) % 1)
+            return self.progress
+        end
     end
-
-    return frontAngle, rearAngle
+    self.progress = car.splinePosition or 0
+    return self.progress
 end
 
-local lastAngleSum = 0
-local lookaheadConfig = {
-    {distance = 30},
-    {distance = 45},
-    {distance = 60},
-    {distance = 100},
-    {distance = 150},
-}
-local lookaheadPoints = {}
+function Opponent:ahead(meters)
+    return ((self.progress + meters / math.max(sim.trackLengthM or 1, 1)) % 1)
+end
 
-function Opponent:runCustomAIControl(dt)
-    for i = 1, #lookaheadConfig do
-        local distanceAhead = lookaheadConfig[i].distance * math.clamp(math.remap(car.speedKmh, 0, 400, 0, 1.0), 0.5, 1.5)
-        local targetSplinePos = ((car.splinePosition * sim.trackLengthM) + distanceAhead) / sim.trackLengthM
-        lookaheadPoints[i] = ac.trackProgressToWorldCoordinate(targetSplinePos % 1.0)
-    end
+function Opponent:sample(progress, hint, rayAt)
+    local length = math.max(sim.trackLengthM or 1, 1)
+    local here = ac.trackProgressToWorldCoordinate(progress)
+    local step = 75
+    local behind = ac.trackProgressToWorldCoordinate(progress - step / length)
+    local ahead = ac.trackProgressToWorldCoordinate(progress + step / length)
+    local k = ((safeUnitVector(ahead - here) or vec3()) - (safeUnitVector(here - behind) or vec3())):length() / step
+    step = math.clamp(0.15 / math.max(k, 1e-6), 5, 50)
+    behind = ac.trackProgressToWorldCoordinate(progress - step / length)
+    ahead = ac.trackProgressToWorldCoordinate(progress + step / length)
+    local tangent = safeUnitVector(ahead - behind) or vec3(0, 0, 1)
+    local normal = safeUnitVector(hint - tangent * hint:dot(tangent)) or vec3(0, 1, 0)
 
-    local planarLook = car.look - car.up * car.look:dot(car.up)
-    local planarLookLen = planarLook:length()
-    if planarLookLen < 1e-3 then
-        planarLook = car.side - car.up * car.side:dot(car.up)
-        planarLookLen = planarLook:length()
-    end
-    if planarLookLen < 1e-3 then
-        planarLook = vec3(0, 0, 1)
-        planarLookLen = 1
-    end
-    planarLook = planarLook * (1 / planarLookLen)
-    -- Manual cross to avoid mutating read-only vectors
-    local planarSide = vec3(
-        car.up.y * planarLook.z - car.up.z * planarLook.y,
-        car.up.z * planarLook.x - car.up.x * planarLook.z,
-        car.up.x * planarLook.y - car.up.y * planarLook.x
-    )
-    local planarSideLen = planarSide:length()
-    if planarSideLen > 1e-3 then
-        planarSide = planarSide * (1 / planarSideLen)
-    end
-
-    local angleChangeSum = 0
-    local prevPos = car.position
-    local prevDir = planarLook
-    for i = 2, #lookaheadPoints do
-        local point = lookaheadPoints[i]
-        if point then
-            local segment = point - prevPos
-            local segmentLength = segment:length()
-            if segmentLength > 0.01 then
-                local dir = segment * (1 / segmentLength)
-                local prevYaw = math.atan2(prevDir:dot(planarSide), prevDir:dot(planarLook))
-                local dirYaw = math.atan2(dir:dot(planarSide), dir:dot(planarLook))
-                local diff = math.atan2(math.sin(dirYaw - prevYaw), math.cos(dirYaw - prevYaw))
-                angleChangeSum = angleChangeSum + math.abs(diff)
-                prevDir = dir
-                prevPos = point
+    local height = -1
+    local hit = false
+    if rayAt then
+        local origin = rayAt == "car" and car.position or here
+        local s0 = safeUnitVector(normal:cross(tangent, vec3())) or vec3(1, 0, 0)
+        local pts, sum, nsum = {}, vec3(0, 0, 0), vec3(0, 0, 0)
+        for _, c in ipairs({{ 1, 1 }, { 1, -1 }, { -1, -1 }, { -1, 1 }}) do
+            local point, hitNormal = wheelHit(origin + tangent * (c[1] * 1.7) + s0 * (c[2] * 0.9), normal)
+            if point then
+                pts[#pts + 1] = point
+                sum = sum + point
+                nsum = nsum + hitNormal
             end
         end
-    end
-
-    local signedAngleSum = angleChangeSum
-    local absAngleSum = math.abs(signedAngleSum)
-
-    local deltaAngle = signedAngleSum - lastAngleSum
-    local changePerSecond = math.abs(deltaAngle) / math.max(dt, 1e-3)
-    local speedNorm = math.max(car.speedKmh, 1)
-    local bendChangeNorm = changePerSecond / speedNorm
-
-    lastAngleSum = signedAngleSum
-
-    local targetIndices = {1, 2}
-    local sumPoint = vec3(0, 0, 0)
-    local used = 0
-    for i = 1, #targetIndices do
-        local point = lookaheadPoints[targetIndices[i]]
-        if point then
-            sumPoint = sumPoint + point
-            used = used + 1
-        end
-    end
-    local targetPoint = used > 0 and (sumPoint * (1 / used)) or car.position
-
-    local toTarget = targetPoint - car.position
-    if toTarget:length() < 0.01 then
-        toTarget = car.velocity -- avoid zero-length and keep steering stable
-    end
-
-    -- displacement measurement
-    local displacementPoint = ac.trackProgressToWorldCoordinate((car.splinePosition + 150) % 1.0)
-    local trackAhead = ac.trackProgressToWorldCoordinate(((car.splinePosition * sim.trackLengthM) + 1.0) / sim.trackLengthM % 1.0)
-    local trackLook = trackAhead - displacementPoint
-    trackLook = trackLook - car.up * trackLook:dot(car.up)
-    local trackLookLen = trackLook:length()
-    local trackSide = vec3(0, 0, 0)
-    if trackLookLen > 1e-3 then
-        trackLook = trackLook * (1 / trackLookLen)
-        trackSide = vec3(
-            car.up.y * trackLook.z - car.up.z * trackLook.y,
-            car.up.z * trackLook.x - car.up.x * trackLook.z,
-            car.up.x * trackLook.y - car.up.y * trackLook.x
-        )
-        local trackSideLen = trackSide:length()
-        if trackSideLen > 1e-3 then
-            trackSide = trackSide * (1 / trackSideLen)
-        end
-    end
-    local displacement = (car.position - displacementPoint):dot(trackSide)
-
-    -- Steering reference: blend chassis look <-> velocity in the car-up plane
-    local chassisFwd = car.look - car.up * car.look:dot(car.up)
-    local chassisFwdLen = chassisFwd:length()
-    if chassisFwdLen > 1e-3 then
-        chassisFwd = chassisFwd * (1 / chassisFwdLen)
-    else
-        chassisFwd = car.side - car.up * car.side:dot(car.up)
-        chassisFwdLen = chassisFwd:length()
-        chassisFwd = chassisFwdLen > 1e-3 and (chassisFwd * (1 / chassisFwdLen)) or vec3(0, 0, 1)
-    end
-
-    local velPlanar = car.velocity - car.up * car.velocity:dot(car.up)
-    local velPlanarLen = velPlanar:length()
-    local velForward = velPlanarLen > 0.1 and (velPlanar * (1 / velPlanarLen)) or chassisFwd
-
-    local blend = math.clamp(steerDirBlend, 0, 1)
-    local forward = chassisFwd * (1 - blend) + velForward * blend
-    local forwardLen = forward:length()
-    if forwardLen > 1e-3 then
-        forward = forward * (1 / forwardLen)
-    else
-        forward = chassisFwd
-    end
-
-    local side = vec3(
-        car.up.y * forward.z - car.up.z * forward.y,
-        car.up.z * forward.x - car.up.x * forward.z,
-        car.up.x * forward.y - car.up.y * forward.x
-    )
-    local sideLen = side:length()
-    if sideLen > 1e-3 then
-        side = side * (1 / sideLen)
-    end
-
-    local angleToTarget = math.atan2(toTarget:dot(side), toTarget:dot(forward))
-
-    -- debug lines
-    for i = 1, #lookaheadPoints do
-        local point = lookaheadPoints[i]
-        if point then
-            ac.drawDebugLine(point, point + vec3(0, 1, 0), rgbm(1, 0, 0, 1))
+        local n = planeNormal(pts, normal) or (#pts > 0 and safeUnitVector(nsum) or nil)
+        if n then
+            normal = n
+            height = (origin - sum * (1 / #pts)):dot(n)
+            hit = true
         end
     end
 
-    ac.drawDebugLine(targetPoint, targetPoint + vec3(0, 1, 0), rgbm(0.5, 0, 1, 1))
-    ac.drawDebugLine(car.position, car.position + vec3(0, 1, 0), rgbm(0, 1, 0, 1))
+    local side = safeUnitVector(normal:cross(tangent, vec3())) or vec3(1, 0, 0)
+    tangent = safeUnitVector(side:cross(normal, vec3())) or tangent
+    local bend = ((safeUnitVector(ahead - here) or tangent) - (safeUnitVector(here - behind) or tangent)) * (1 / step)
+    local widths = ac.getTrackAISplineSides(progress)
+    local leftW = math.abs(widths.x)
+    local rightW = math.abs(widths.y)
 
-    -- core steering algo
-    local finalSteer = self.steerPID:update(0, angleToTarget + (displacement * -0.065), dt, {
-        kP = math.clamp(math.abs(displacement) / 2, 1.0, 4.0)
-    })
-
-    local minSpeedTerm = math.clamp(math.remap(car.speedKmh, 0, 100, 3, 0), 0, 3)
-
-    local baseSpeed = 600.0
-    local bendChangerateMod = bendChangeNorm * 0
-    local bendMod = ((absAngleSum / 2) ^ 1.2) * 400
-    local steerMod = (math.abs(finalSteer) ^ 1.2) * 200
-    local offlineMod = (math.abs(displacement)) * 10
-
-    local speedWant = math.clamp(baseSpeed - bendChangerateMod - bendMod - steerMod - offlineMod, 100, 1000)
-    local speedRateHz = speedWant < self.filteredSpeedWant and speedFallHz or speedRiseHz
-    local speedDamping = 1 - math.exp(-dt * speedRateHz)
-    self.filteredSpeedWant = self.filteredSpeedWant + (speedWant - self.filteredSpeedWant) * speedDamping
-
-    local accelWant = math.clamp((self.filteredSpeedWant - car.speedKmh) * 0.01, -1, 1)
-    local accelRateHz = accelWant < self.filteredAccelWant and accelFallHz or accelRiseHz
-    local accelDamping = 1 - math.exp(-dt * accelRateHz)
-    self.filteredAccelWant = self.filteredAccelWant + (accelWant - self.filteredAccelWant) * accelDamping
-
-    local finalGas = math.clamp(self.filteredAccelWant + minSpeedTerm, 0, 1.0)
-    local finalBrake = math.clamp(-self.filteredAccelWant - minSpeedTerm, 0, 1.0)
-
-    if DEBUG then
-        ac.debug("opponent.bendChangeNorm", bendChangeNorm, -0.1, 0.1, 4)
-        ac.debug("opponent.displacement", displacement, -10, 10, 4)
-        ac.debug("opponent.absAngleSum", absAngleSum, 0, 3, 4)
-        ac.debug("opponent.angleToTarget", angleToTarget, -1, 1, 4)
-        ac.debug("opponent.targetPoint", targetPoint)
-        ac.debug("opponent.car.position", car.position)
-        ac.debug("opponent.speedWant", speedWant, 0, 1000, 4)
-        ac.debug("opponent.filteredSpeedWant", self.filteredSpeedWant, 0, 120, 4)
-        ac.debug("opponent.accelWant", accelWant, -1, 1, 4)
-        ac.debug("opponent.filteredAccelWant", self.filteredAccelWant, -1, 1, 4)
-        ac.debug("opponent.minSpeedTerm", minSpeedTerm)
-        ac.debug("opponent.finalGas", finalGas, 0, 1, 4)
-        ac.debug("opponent.finalBrake", finalBrake, 0, 1, 4)
-        ac.debug("opponent.finalSteer", finalSteer, -1, 1, 4)
-    end
-
-    return finalGas, finalBrake, finalSteer
+    return {
+        tangent = tangent,
+        normal = normal,
+        side = side,
+        center = here + side * ((rightW - leftW) * 0.5),
+        half = math.max((leftW + rightW) * 0.5, 1),
+        curvatureLat = bend:dot(side),
+        curvatureVertical = bend:dot(normal),
+        height = height,
+        hit = hit,
+    }
 end
 
 function Opponent:update(dt)
     ac.awakeCarPhysics()
+
+    -- disable system pre-race
+    if (dt <= 0) or (not sim.isSessionStarted) or (not ac.hasTrackSpline()) then
+        self.frame, self.onTrack = nil, true
+        self.command = { gas = 0, brake = 1, steer = 0, throttle = 0, afterburner = 0 }
+        ac.overrideCarState("brake", 1)
+        return self.command
+    end
+
+    -- passivate brakes, tires
     ac.overrideBrakesTorque(ac.Wheel.All, 0, 0, 0)
     ac.overrideSpecificValue(ac.CarPhysicsValueID.ForcelessTyres, true, ac.Wheel.All)
 
-    local autoGas, autoBrake, autoSteer = self:runCustomAIControl(dt)
+    -- prepare working frame
+    local frame = self:sample(self:track(), self.normal or car.up, "car")
+    self.frame = frame
+    self.normal = frame.normal
+    self.onTrack = frame.hit and frame.height < 2
 
-    ac.overrideGasInput(autoGas)
+    local velLong = car.velocity:dot(frame.tangent)
+    local velSide = car.velocity:dot(frame.side)
+    local speed = math.sqrt(velLong * velLong + velSide * velSide)
 
-    local steeringAngleFront, steeringAngleRear = self:updateSteer(autoSteer, dt)
-    local height_FL, strength_FL = self.wheel_FL:update(dt, steeringAngleFront, autoGas, autoBrake)
-    local height_FR, strength_FR = self.wheel_FR:update(dt, steeringAngleFront, autoGas, autoBrake)
-    local height_RL, strength_RL = self.wheel_RL:update(dt, steeringAngleRear, autoGas, autoBrake)
-    local height_RR, strength_RR = self.wheel_RR:update(dt, steeringAngleRear, autoGas, autoBrake)
+    -- find fastest current speed from which the track ahead can be driven safely
+    local reach = math.clamp(speed * speed / (2 * maxBrake), 20, 350)
+    local allowed, walk = cornerSpeed(frame.curvatureLat), frame.normal
+    for d = reach / 16, reach, reach / 16 do
+        local s = self:sample(self:ahead(d), walk)
+        walk = s.normal
+        allowed = math.min(allowed, math.sqrt(cornerSpeed(s.curvatureLat) ^ 2 + 2 * maxBrake * d))
+    end
 
-    local averageWheelSpeed = (Data.wheels[0].angularSpeed + Data.wheels[1].angularSpeed + Data.wheels[2].angularSpeed + Data.wheels[3].angularSpeed) / 4
-    local drivetrainSpeed = averageWheelSpeed * Physics.finalRatio * Physics.gearRatios[7]
+    -- find curvature of road along the preview window
+    local previewD = math.max(speed * previewSeconds, 8)
+    local curvature = 0
+    local walk2 = frame.normal
+    local preview = frame
+    for i = 1, 4 do
+        preview = self:sample(self:ahead(previewD * (i - 0.5) / 4), walk2, "road")
+        walk2 = preview.normal
+        curvature = curvature + preview.curvatureLat / 4
+    end
+    local turn = curvature * previewD
+    local spread = math.clamp(1 - math.abs(curvature) * wanderRadius, 0, 1)
+    local line = math.perlin(vec2(self.progress * sim.trackLengthM / wanderLength, car.index * 17.3)) * wanderWidth * frame.half * spread
+    local e = (car.position - frame.center):dot(frame.side)
+    local wall = math.max(math.abs(e) - trackEdgeWidth * frame.half, 0) * math.sign(e)
+    local vSTarget = -(centerRate * (e - line) + trackEdgeRate * wall)
+    self.accelLat = math.clamp(speed * speed * turn / previewD + (vSTarget - velSide) / previewSeconds, -80, 80) * math.clamp(speed / 6, 0, 1)
+    self.accelLong = math.clamp((allowed - velLong) * speedRate, -maxBrake, maxAccel)
 
-    ac.setEngineRPM(drivetrainSpeed * (60/(2*math.pi)))
+    -- limit speed after session finish
+    if sim.isSessionFinished and self.accelLong > 0 then self.accelLong = self.accelLong * 0.1 end
 
-    ac.overrideCarState('steer', autoSteer)
+    -- find and set the appropriate drift angle for the current accelerative conditions
+    local driftTarget = self.onTrack and math.clamp(math.rad(driftDegreesPerG) * self.accelLat / gravAccel, -1.2, 1.2) or 0
+    self.driftAngle = self.driftAngle + (driftTarget - self.driftAngle) * (1 - math.exp(-dt * driftRate))
 
-    ac.debug("opponent.height_FL", height_FL)
-    ac.debug("opponent.height_FR", height_FR)
-    ac.debug("opponent.height_RL", height_RL)
-    ac.debug("opponent.height_RR", height_RR)
-    ac.debug("opponent.strength_FL", strength_FL)
-    ac.debug("opponent.strength_FR", strength_FR)
-    ac.debug("opponent.strength_RL", strength_RL)
-    ac.debug("opponent.strength_RR", strength_RR)
+    local gas = math.max(self.accelLong, 0) / maxAccel
+    local minThrottle = config.turbojet and config.turbojet.minThrottle or 0
+    self.command = {
+        gas = gas,
+        brake = math.max(-self.accelLong, 0) / maxBrake,
+        steer = math.clamp(self.accelLat / (mu * gravAccel), -1, 1),
+        throttle = minThrottle + (1 - minThrottle) * gas,
+        afterburner = (sim.isSessionStarted and not sim.isSessionFinished and math.abs(self.driftAngle) > math.rad(burnerDegrees)) and 1 or 0,
+    }
+
+    -- set visual states
+    local carSpeed = car.velocity:length()
+    local follow = 1 - math.exp(-dt / rpmLag)
+    self.wheelSpeed = (self.wheelSpeed or carSpeed) + (carSpeed - (self.wheelSpeed or carSpeed)) * follow
+    local rpm
+    rpm, self.gear = engineRPM(self.wheelSpeed, self.gear)
+    ac.setEngineRPM(rpm)
+    ac.overrideSpecificValue(ac.CarPhysicsValueID.DrivetrainEngagedGear, 1)
+    ac.overrideSpecificValue(ac.CarPhysicsValueID.DrivetrainClutchOverride, 0)
+    ac.setGearLabel(tostring(self.gear), true)
+    ac.overrideGasInput(gas)
+    ac.overrideCarState("gas", gas)
+    ac.overrideCarState("brake", self.command.brake)
+    ac.overrideCarState("steer", self.command.steer)
+
+    if DEBUG then
+        local center = frame.center
+        ac.drawDebugLine(center - frame.side * frame.half, center + frame.side * frame.half, rgbm(1, 0.8, 0, 1))
+        ac.drawDebugLine(center, center + frame.normal * 3, rgbm(0.2, 0.7, 1, 1))
+        ac.drawDebugLine(center, preview.center, rgbm(0.6, 0.2, 1, 1))
+        ac.debug("opponent.onTrack", self.onTrack)
+        ac.debug("opponent.height", frame.height, 0, 2, 3)
+        ac.debug("opponent.speed", velLong * 3.6, 0, 900, 0)
+        ac.debug("opponent.gear", self.gear)
+        ac.debug("opponent.rpm", rpm, 0, 20000, 0)
+        ac.debug("opponent.allowed", allowed * 3.6, 0, 900, 0)
+        ac.debug("opponent.accelLong", self.accelLong, -40, 40, 2)
+        ac.debug("opponent.accelLat", self.accelLat, -40, 40, 2)
+        ac.debug("opponent.offset", e, -10, 10, 2)
+        ac.debug("opponent.driftDeg", math.deg(self.driftAngle), -70, 70, 2)
+    end
+
+    return self.command
+end
+
+function Opponent:applyForces(dt, downforceWorld, thrustWorld)
+    local frame = self.frame
+    if not frame or dt <= 0 then return end
+
+    local mass = (car.mass and car.mass > 1) and car.mass or 850
+    local normal, side, tangent = frame.normal, frame.side, frame.tangent
+    tireSuspension(normal)
+    local vel = car.velocity
+    local velLong, velLat, velVert = vel:dot(tangent), vel:dot(side), vel:dot(normal)
+
+    -- translation control
+    if frame.hit then
+        local h = frame.height - rideHeight
+        local wn = 2 * math.pi * rideHz
+
+        -- spring-damper as a vertical velocity target
+        local vNTarget = -h * wn / (2 * rideDampRatio)
+        local aN = math.max(velLong, 0) ^ 2 * frame.curvatureVertical + (vNTarget - velVert) * 2 * rideDampRatio * wn
+
+        local want = (tangent * self.accelLong + side * self.accelLat + normal * aN) * mass
+        local servo = want - gravityVector * mass - (downforceWorld or vec3(0, 0, 0)) - (thrustWorld or vec3(0, 0, 0))
+
+        local forceNormal = math.clamp(servo:dot(normal), 0, mass * rideStabilization)
+
+        local contact = math.clamp(1 - (h - 0.15) / 0.35, 0, 1)
+        local grip = mu * math.max(forceNormal, mass * gravAccel) * contact
+
+        local forceLat = math.clamp(servo:dot(side), -grip, grip)
+        local forceLong = math.clamp(servo:dot(tangent), -mass * maxBrake, mass * maxAccel) * contact
+
+        -- apply translative forces
+        ac.addForce(vec3(0, 0, 0), true, normal * forceNormal + side * forceLat + tangent * forceLong, false)
+
+        if DEBUG then
+            ac.debug("opponent.forceNormal", forceNormal, 0, 80000, 0)
+            ac.debug("opponent.forceLat", forceLat, -40000, 40000, 0)
+            ac.debug("opponent.forceLong", forceLong, -40000, 40000, 0)
+            ac.debug("opponent.contact", contact, 0, 1, 2)
+        end
+    end
+
+    -- attitude control
+    local tilt = car.up:cross(normal, vec3())
+    local cosTilt = car.up:dot(normal)
+    local axis = safeUnitVector(tilt) or (cosTilt < 0 and side or nil)
+    local err = axis and axis * math.atan2(tilt:length(), cosTilt) or vec3(0, 0, 0)
+    local follow = math.clamp(math.sqrt(velLong * velLong + velLat * velLat) / 8, 0, 1)
+    local lookH = math.atan2(car.look:dot(side), car.look:dot(tangent))
+    local angle = follow * (math.atan2(velLat, velLong) + self.driftAngle) - lookH
+    err = err + normal * math.atan2(math.sin(angle), math.cos(angle))
+
+    local wa = 2 * math.pi * attitudeHz
+    local wWorld = car.angularVelocity
+    local wPath = (side * -frame.curvatureVertical + normal * frame.curvatureLat) * math.max(velLong, 0)
+    local alpha = (wPath + err * (wa / (2 * attitudeDampRatio)) - wWorld) * (2 * attitudeDampRatio * wa)
+    local aMag = alpha:length()
+    if aMag > attitudeLimit then alpha = alpha * (attitudeLimit / aMag) end
+
+    local I = inertia(mass)
+
+    -- apply attitude torques
+    ac.addTorque(car.side * (I.x * alpha:dot(car.side)) + car.up * (I.y * alpha:dot(car.up)) + car.look * (I.z * alpha:dot(car.look)), false)
+
+    -- stabilize tire temps against all the excessive sliding
+    ac.shiftPatchTemperatures(ac.Wheel.All, 80, 1.0)
+
+    -- kill tire smoke from excessive sliding
+    ac.overrideTyreSmoke(ac.Wheel.All, 0, 0, 0)
 end
 
 function Opponent:reset()
-    self.driftPID:reset()
+    self:initialize()
 end
 
 return Opponent
