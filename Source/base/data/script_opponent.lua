@@ -22,7 +22,7 @@ local tireVerticalDamp = 2000 -- N per m/s
 
 -- misc
 local topSpeedKmh = 1000
-local mu = 12.0
+local mu = 14.0
 local rpmLag = 0.05 -- s
 
 -- edge avoidance
@@ -30,8 +30,8 @@ local trackEdgeWidth = 2.0
 local trackEdgeRate = 10
 
 -- drift controls
-local driftDegreesPerG = 8.5
-local driftRate = 5
+local driftDegreesPerG = 5.0
+local driftRate = 4
 
 -- wander controls
 local wanderLength = 200 -- m between noise peaks
@@ -39,18 +39,18 @@ local wanderRadius = 100 -- m max corner radius to not wander
 
 local genome = {
     maxAccel = {
-        base = 20,
-        spread = 2.5,
+        base = 18,
+        spread = 3,
         skill = 0.5,
     },
     maxBrake = {
-        base = 30,
+        base = 27.5,
         spread = 5,
         skill = 0.5,
     },
     cornerAccel = {
-        base = 60,
-        spread = 5,
+        base = 70,
+        spread = 7.5,
         skill = 0.5,
         aggression = 0.3,
     },
