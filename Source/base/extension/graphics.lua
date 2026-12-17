@@ -471,7 +471,7 @@ function script.update(dt)
     if car.nodeIndex == 0 then -- closest to camera only
         displayUpdateAccumulator = displayUpdateAccumulator + dt
         if displayUpdateAccumulator > displayUpdateRate then
-            Display:update()
+            Display:update(displayUpdateAccumulator)
             displayUpdateAccumulator = 0
         end
     end
