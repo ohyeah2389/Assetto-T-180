@@ -140,7 +140,7 @@ if config.turbojet.present then
 elseif config.turboshaft.present then
     turbineInstances.front = turboshaftFront
     turbineInstances.rear = turboshaftRear
-elseif config.turbothruster.present then
+elseif config.turbothruster and config.turbothruster.present then
     turbineInstances.center = turbothrusterCenter
 end
 
