@@ -40,7 +40,6 @@ from logging.handlers import QueueHandler, QueueListener
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 logger = logging.getLogger("builder")
-PROGRESS_BAR_WIDTH = 28
 
 class CaseConfigParser(configparser.ConfigParser):
     """ConfigParser that leaves option keys untouched."""
@@ -375,8 +374,7 @@ class BuildProgress:
                 sys.stdout.flush()
 
     def _render(self, car_name, step):
-        filled = int(PROGRESS_BAR_WIDTH * self.completed / self.total)
-        bar = "#" * filled + "-" * (PROGRESS_BAR_WIDTH - filled)
+        bar = "#" * self.completed + "-" * (self.total - self.completed)
         active_count = len(self.active_steps)
         status = f"[{bar}] {self.completed}/{self.total} done | active:{active_count} | {car_name} | {step}"
         sys.stdout.write("\r" + status.ljust(140))
