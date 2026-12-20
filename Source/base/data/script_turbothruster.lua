@@ -7,7 +7,6 @@ local turbothruster = class("turbothruster")
 
 function turbothruster:initialize(params)
     self.thrust = 0.0
-    self.appliedLocalForce = vec3(0, 0, 0)
     self.thrustApplicationPoint = params.thrustApplicationPoint or config.turbothruster.thrustApplicationPoint or vec3(0.0, 0.77, -2)
 
     if config.turbothruster.thrustAngle then
@@ -34,8 +33,7 @@ function turbothruster:update(dt)
     self.thrust = Data.turboBoost * config.turbothruster.thrustFactor * cosineDropoff
 
     -- Apply thrust to car
-    self.appliedLocalForce = self.thrustVector * self.thrust
-    ac.addForce(self.thrustApplicationPoint, true, self.appliedLocalForce, true)
+    ac.addForce(self.thrustApplicationPoint, true, self.thrustVector * self.thrust, true)
 
     if DEBUG then
         local debugPrefix = "turbothruster."

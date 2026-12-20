@@ -28,27 +28,29 @@ local data = ac.connect({
     jackPosRR = ac.StructItem.float(),
 }, true, ac.SharedNamespace.Shared)
 
+local noJacks = {}
+
 local function jack(j)
-    j = j or {}
+    if not j then return 0, 0, 0 end
     return j.chargeState or 0, j.appliedForce or 0, (j.physicsObject and j.physicsObject.position) or 0
 end
 
 local Telem = {}
 
-function Telem.publish(s)
-    data.turbineRPM = s.rpm or 0
-    data.turbineThrottle = s.throttle or 0
-    data.turbineAfterburner = s.afterburner or 0
-    data.turbineFuelPump = s.fuelPump or 0
-    data.turbineThermalDerate = s.derate or 1
-    data.turbineCoreThrust = s.coreThrust or 0
-    data.turbineAfterburnerThrust = s.afterburnerThrust or 0
-    data.systemTotalThrust = s.systemTotalThrust or 0
-    data.driftAngle = s.driftAngle or 0
-    data.syntheticDownforce = s.syntheticDownforce or 0
-    data.controlPedal = s.controlPedal or 0
+function Telem.publish(rpm, throttle, afterburner, fuelPump, derate, coreThrust, afterburnerThrust, systemTotalThrust, driftAngle, syntheticDownforce, controlPedal, jacks)
+    data.turbineRPM = rpm
+    data.turbineThrottle = throttle
+    data.turbineAfterburner = afterburner
+    data.turbineFuelPump = fuelPump
+    data.turbineThermalDerate = derate
+    data.turbineCoreThrust = coreThrust
+    data.turbineAfterburnerThrust = afterburnerThrust
+    data.systemTotalThrust = systemTotalThrust
+    data.driftAngle = driftAngle
+    data.syntheticDownforce = syntheticDownforce
+    data.controlPedal = controlPedal
 
-    local jacks = s.jacks or {}
+    jacks = jacks or noJacks
     data.jackChargeFL, data.jackForceFL, data.jackPosFL = jack(jacks.frontLeft)
     data.jackChargeFR, data.jackForceFR, data.jackPosFR = jack(jacks.frontRight)
     data.jackChargeRL, data.jackForceRL, data.jackPosRL = jack(jacks.rearLeft)

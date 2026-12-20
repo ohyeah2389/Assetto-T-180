@@ -3,7 +3,6 @@
 
 
 local config = require('car_config')
-local helpers = require('script_helpers')
 local physics = require('script_physics')
 local PID = require('pid_v2')
 
@@ -28,6 +27,12 @@ local frameTempLimit = 1000
 local coreTempLimit = 1800
 local bleedRedirectThreshold = 800
 
+local burnerSin, burnerCos
+if config.turbojet.thrustAngle then
+    local angleRad = math.rad(config.turbojet.thrustAngle)
+    burnerSin = math.sin(-angleRad)
+    burnerCos = math.cos(-angleRad)
+end
 
 local turbojet = class("turbojet")
 
@@ -40,7 +45,8 @@ function turbojet:initialize(params)
     self.targetThrottleAfterburner = 0.0
     self.thrust = 0.0
     self.thrustAfterburner = 0.0
-    self.appliedLocalForce = vec3(0, 0, 0)
+    self.coreForce = vec3(0, 0, 0)
+    self.burnerForce = vec3(0, 0, 0)
     self.fuelPumpEnabled = true
     self.bleedBoost = 0.0
     self.heatFrame = Sim.ambientTemperature + 273.15
@@ -84,7 +90,8 @@ function turbojet:reset()
     self.targetThrottleAfterburner = 0.0
     self.thrust = 0.0
     self.thrustAfterburner = 0.0
-    self.appliedLocalForce = vec3(0, 0, 0)
+    self.coreForce.x, self.coreForce.y, self.coreForce.z = 0, 0, 0
+    self.burnerForce.x, self.burnerForce.y, self.burnerForce.z = 0, 0, 0
     self.bleedBoost = 0.0
     self.heatFrame = Sim.ambientTemperature + 273.15
     self.heatCore = Sim.ambientTemperature + 273.15
@@ -128,27 +135,32 @@ function turbojet:update(dt)
 
     -- Main thrust calculation
     local coreThrust = self.shaft.angularSpeed * config.turbojet.thrustMultiplier * self.throttle * speedThrustMultiplier * (self.fuelPumpEnabled and 1 or 0)
-    local applied = vec3(0, 0, coreThrust)
-    ac.addForce(self.thrustApplicationPoint, true, applied, true)
+    local core = self.coreForce
+    core.x, core.y, core.z = 0, 0, coreThrust
+    ac.addForce(self.thrustApplicationPoint, true, core, true)
     self.thrust = coreThrust * cosineDropoff
 
     -- Turbine torque application from itself
-    self.shaft:step((self.fuelPumpEnabled and self.thrust * (helpers.mapRange(self.shaft.angularSpeed, 0, 2000, 1, 0, true) ^ 1.2) or 0), dt)
+    local speedFrac = self.shaft.angularSpeed / 2000
+    if speedFrac < 0 then speedFrac = 0 elseif speedFrac > 1 then speedFrac = 1 end
+    self.shaft:step((self.fuelPumpEnabled and self.thrust * ((1 - speedFrac) ^ 1.2) or 0), dt)
 
     -- Afterburner extra thrust calculation
-    self.thrustAfterburner = helpers.mapRange(self.throttleAfterburner, 0, 1, 0, 6000, true) * cosineDropoff
-    local thrustVector = vec3(0, 0, 0)
+    local burnerUnclamped = self.throttleAfterburner * 6000
+    if burnerUnclamped < 0 then burnerUnclamped = 0 elseif burnerUnclamped > 6000 then burnerUnclamped = 6000 end
+    self.thrustAfterburner = burnerUnclamped * cosineDropoff
+    local burner = self.burnerForce
+    local burnerScale = self.fuelPumpEnabled and self.thrustAfterburner or 0
     if config.turbojet.thrustAngle then
-        local angleRad = math.rad(config.turbojet.thrustAngle)
-        thrustVector = vec3(0, self.thrustAfterburner * math.sin(-angleRad), self.thrustAfterburner * math.cos(-angleRad))
+        burner.x = 0
+        burner.y = burnerScale * burnerSin
+        burner.z = burnerScale * burnerCos
     else
-        thrustVector = vec3(0, 0, self.thrustAfterburner)
+        burner.x, burner.y, burner.z = 0, 0, burnerScale
     end
 
     -- Apply thrust to car
-    local burnerForce = thrustVector * (self.fuelPumpEnabled and 1 or 0)
-    ac.addForce(self.thrustApplicationPoint, true, burnerForce, true)
-    self.appliedLocalForce = applied + burnerForce
+    ac.addForce(self.thrustApplicationPoint, true, burner, true)
 
     -- Bleed pressure from turbine engine (only for single engine interacting with piston engine)
     local bleedCoolingFrame = 0

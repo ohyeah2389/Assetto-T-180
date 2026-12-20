@@ -179,10 +179,30 @@ function script.reset()
     aiDriver:reset()
 end
 
-local function engineWorldForce(engine)
-    local force = engine and engine.appliedLocalForce
-    if not force then return vec3(0, 0, 0) end
-    return car.side * force.x + car.up * force.y + car.look * force.z
+local aeroOrigin = vec3()
+local aeroDir = vec3()
+local downforceWorld = vec3()
+local downforceLocal = vec3(0, 0, 0)
+local forceOrigin = vec3(0, 0, 0)
+local rollOriginL = vec3(-10, 0, 0)
+local rollOriginR = vec3(10, 0, 0)
+local rollForceL = vec3(0, 0, 0)
+local rollForceR = vec3(0, 0, 0)
+local thrustAngleCos = math.cos(math.rad(config.turbojet.thrustAngle or 0))
+
+local function wheelLongForce(w, fx, fy, fz)
+    local lx, ly, lz = w.look.x, w.look.y, w.look.z
+    local sx, sy, sz = w.side.x, w.side.y, w.side.z
+    return (lx * fx + ly * fy + lz * fz) * w.fx + (sx * fx + sy * fy + sz * fz) * w.fy
+end
+
+local function longitudinalWheelForce(forward)
+    local fx, fy, fz = forward.x, forward.y, forward.z
+    local wheels = Data.wheels
+    return wheelLongForce(wheels[0], fx, fy, fz)
+        + wheelLongForce(wheels[1], fx, fy, fz)
+        + wheelLongForce(wheels[2], fx, fy, fz)
+        + wheelLongForce(wheels[3], fx, fy, fz)
 end
 
 -- Run a manual reset on script start before registering the loop to clear out all systems and to check their resets work
@@ -458,7 +478,13 @@ function script.update(dt)
     -- Synthetic downforce code:
 
     -- Find the car's ride height
-    local rideHeightSensor = physics.raycastTrack(Data.position + (Data.up * 0.4), -Data.up, 2.0)
+    local up = Data.up
+    local pos = Data.position
+    aeroOrigin.x = pos.x + up.x * 0.4
+    aeroOrigin.y = pos.y + up.y * 0.4
+    aeroOrigin.z = pos.z + up.z * 0.4
+    aeroDir.x, aeroDir.y, aeroDir.z = -up.x, -up.y, -up.z
+    local rideHeightSensor = physics.raycastTrack(aeroOrigin, aeroDir, 2.0)
 
     -- Determine if the car is close enough to the ground for the downforce to take effect, else fade it out
     local suctionMult = math.clamp(math.remap(rideHeightSensor, 0.5, 2.0, 1, 0), 0, 1) * (rideHeightSensor == -1 and 0 or 1)
@@ -486,42 +512,35 @@ function script.update(dt)
     local aeroForce = aeroForceBase * velocityMagnitude * cosineDropoff * suctionMult * suctionStalling
 
     -- Apply the downforce to the car
-    local downforceWorld = car.up * aeroForce
-    ac.addForce(vec3(0, 0, 0), true, vec3(0, aeroForce, 0), true)
+    local carUp = car.up
+    downforceWorld.x = carUp.x * aeroForce
+    downforceWorld.y = carUp.y * aeroForce
+    downforceWorld.z = carUp.z * aeroForce
+    downforceLocal.y = aeroForce
+    ac.addForce(forceOrigin, true, downforceLocal, true)
 
     if aiCommand then
-        local thrustWorld = engineWorldForce(turbojetCenter)
-            + engineWorldForce(turbojetLeft)
-            + engineWorldForce(turbojetRight)
-            + engineWorldForce(turboshaftFront)
-            + engineWorldForce(turboshaftRear)
-            + engineWorldForce(turbothrusterCenter)
-        aiDriver:applyForces(dt, downforceWorld, thrustWorld)
+        aiDriver:applyForces(dt, downforceWorld)
     end
 
     local jet = turbojetCenter or turbojetLeft
     local coreThrust = (jet and jet.thrust or 0) + (turbojetRight and turbojetRight.thrust or 0)
     local afterburnerThrust = (jet and jet.thrustAfterburner or 0) + (turbojetRight and turbojetRight.thrustAfterburner or 0)
-    local forward = Data.look
-    local wheelForce = 0
-    for i = 0, 3 do
-        local w = Data.wheels[i]
-        wheelForce = wheelForce + w.look:dot(forward) * w.fx + w.side:dot(forward) * w.fy
-    end
-    Telemetry.publish({
-        rpm = jet and jet.shaft.angularSpeed * 60 / (2 * math.pi) or 0,
-        throttle = jet and jet.throttle or 0,
-        afterburner = jet and jet.throttleAfterburner or 0,
-        fuelPump = (jet and jet.fuelPumpEnabled) and 1 or 0,
-        derate = math.min(jet and jet.thermalDerate or 1, turbojetRight and turbojetRight.thermalDerate or 1),
-        coreThrust = coreThrust,
-        afterburnerThrust = afterburnerThrust,
-        systemTotalThrust = (coreThrust + afterburnerThrust) * math.cos(math.rad(config.turbojet.thrustAngle or 0)) + wheelForce,
-        driftAngle = math.deg(math.atan2(Data.localVelocity.x, Data.localVelocity.z)),
-        syntheticDownforce = -aeroForce,
-        controlPedal = controlPedal,
-        jacks = jumpJackSystem.jacks,
-    })
+    local wheelForce = longitudinalWheelForce(Data.look)
+    Telemetry.publish(
+        jet and jet.shaft.angularSpeed * 60 / (2 * math.pi) or 0,
+        jet and jet.throttle or 0,
+        jet and jet.throttleAfterburner or 0,
+        (jet and jet.fuelPumpEnabled) and 1 or 0,
+        math.min(jet and jet.thermalDerate or 1, turbojetRight and turbojetRight.thermalDerate or 1),
+        coreThrust,
+        afterburnerThrust,
+        (coreThrust + afterburnerThrust) * thrustAngleCos + wheelForce,
+        math.deg(forwardAngle),
+        -aeroForce,
+        controlPedal,
+        jumpJackSystem.jacks
+    )
 
     -- Roll control code:
 
@@ -529,10 +548,12 @@ function script.update(dt)
     local rollForce = math.clamp(Data.steer / (90 * steeringRangeSetup.value / 180), -1, 1) * 100 * (1 - suctionMult)
 
     -- Apply left side force
-    ac.addForce(vec3(-10, 0, 0), true, vec3(0, -rollForce, 0), true)
+    rollForceL.y = -rollForce
+    ac.addForce(rollOriginL, true, rollForceL, true)
 
     -- Apply right side force
-    ac.addForce(vec3(10, 0, 0), true, vec3(0, rollForce, 0), true)
+    rollForceR.y = rollForce
+    ac.addForce(rollOriginR, true, rollForceR, true)
 
 
     if DEBUG then
