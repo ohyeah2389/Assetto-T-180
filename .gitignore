@@ -28,3 +28,4 @@ preview.*
 /Releases
 __pycache__/
 build.log
+thrust_charts.html
