@@ -285,3 +285,106 @@ Added:
 - Set a defined fuel efficiency value, slightly more fuel efficient than the default
 - Renamed Gladiator to Lightning in UI
 
+# v0.13.0 - 2026/12/24
+
+## New Vehicles
+- Sports-125
+- Type R (Protocar)
+
+## Physics Config
+- Decrease and rebalance engine torque curve across all cars
+- Added suspension setup options: damper rates, spring rates, ARB rates, bumpstop rates, bumpstop gaps
+- Reworked Protocar tire load sensitivity curves by `Quantum racer aka Carnerd`
+- Rebuilt Protocar suspension kinematics, rates, steering geo by `Quantum racer aka Carnerd`
+- Increase handbrake torque for Protocars from 2500 to 15500
+- Remove second turbo from Protocars (excluding Mach 4), decrease strength of single remaining turbo by 15% for engine power balance
+- Recalibrate stock final drive across all cars
+- Hash setup item indices based on their IDs
+- Use IDs for setup items instead of their indices
+- Store turbojet temperatures in replay data
+
+## Physics Code
+- Experimental CPU opponent control/physics model
+- Rebalance car-specific thrust multipliers across all cars
+- Increased turbojet regular thrust multiplier from 1.5x to 3x
+- Increased turbojet afterburner thrust from 2.5kN to 6kN
+- Cut turbojet thrust when not drifting by up to 40%, restoring thrust as drift angle increases
+- Cut turbojet main throttle when in the air to decrease pitch down moment
+- Balance adjustments to turbojet heat generation:
+    - Less core heating from normal and afterburner thrust 
+    - Less frame heating from afterburner thrust 
+    - Higher core and frame cooling with airspeed
+- Decreased base synthetic downforce coefficient for T-180s from 200 to 150
+- Removed synthetic downforce dropoff with increasing drift angle
+- Add "stalling" effect to synthetic downforce application when car is under high vertical G load (may help to combat loop clipping)
+- Add roll control on steering axis while in the air
+- Steering control: added support for multiple controller models
+- Steering control: added Modern controller model (easier to drive normally, harder to do tricks with)
+- Steering control: added Active controller model by `roun12` (easier to drive on controller, easier to do tricks with)
+- Fully deactivate turbojet in pits/menu
+- Changed suspension height control system from springrate stiffening to spring perch displacement
+- Add setup option for disabling turbojet throttle-up on corner pedal depression
+- Add setup option for changing afterburner level on corner pedal depression
+- Add export of custom data channels for the app [Telemetrick](https://www.overtake.gg/downloads/assetto-corsa-telemetrick.73265/)
+- Tuned corner pedal curve to turbojet throttle/afterburner
+- Removed forced awakened physics
+- Removed brake auto hold mechanism
+- Performance optimizations
+- Load steering controller code only when needed
+- Jump jacks: fixed some math errors in force generation, especially surrounding shoe-ground interactions
+- Jump jacks: expose spring and friction settings
+- Jump jacks: added debug drawing support
+- Improved safety of setup value handling
+- Fix wrong access point/data update rate for some data fields
+- Fade in reset steering angle command when car is reset to pits to combat the car flinging off into space
+- Drive suspension height control system from Lua instead of controller INIs
+- Added soft endstops mode to physics module
+- Add v2 PID module, update some modules to use it (`ActiveSusp`, `FADEC`, `Turbojet`)
+- Add gamepad axis polling code by `roun12`, with some improvements
+- Add debug gating to stop displaying Lua Debug values for non-debug cars, saving performance
+
+## Graphics Config
+- Add baked vertex ambient occlusion across all cars
+- Correct values for CSP TyresFX
+- Add option for car-specific base extension configs
+
+## Graphics Code
+- Replace turbojet particle-based flame effect with custom shader-based effect across all cars
+- Performance optimizations
+- Add custom shader-based supersonic vapor cone effect
+- Limit graphics script to only run on the nearest 4 cars to the camera
+- Implement experimental online turbine data syncing
+- Ensure material uniqueness for turbine glow meshes
+- Added support for per-car display code
+- Add rendering camera for Lua mirror displays
+
+## Audio
+- Rebalance external engine audio levels back down to -16 LUFS
+- Rebalance internal engine audio levels back down to -14 LUFS
+- Switch back to stock internal/external engine events
+
+## OneEightyDash
+- Make app window movable
+
+## Car-Specific Changes
+- Augury: new skins (black, proto)
+- Corsair: add car-specific extension config for nePBR materials
+- Corsair: fix autoshift points
+- GRX: updated skins
+- Mach 4: reworked model and UV maps
+- Mach 4: reworked textures (thanks to `MTBCooler` for the textures rework)
+- Mach 4: added Lua cockpit displays
+- Mach 6: added Lua cockpit displays
+- Mach 6: added model details to cockpit (thanks to `ZORG Sinister` for the source model work)
+- Mach 6: implemented suspension animations
+- Mach 6: minor model corrections
+- Mach 6: move skin-specific extension config data to car-specific extension config file
+- Matryoshka: updated main skin, removed Infernal Oil skin (outdated for new UV maps)
+- Matryoshka: updated model and UV maps (thanks to `Mad Agus` for the model rework)
+- Type A/Fumée: decreased physical size of car
+- Type A/Fumée: reworked and improved model (thanks to `Mad Agus` for the model rework)
+- Type E: updated skins, added extension configs for skins
+- Type F: updated skins
+- Uniron: minor model rework (thanks to `Mad Agus` for the model rework)
+- Uniron: slightly decreased physical size of car
+- Uniron: updated skins
