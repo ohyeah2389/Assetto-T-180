@@ -87,7 +87,9 @@ local function express(genes)
     local aggression = car.aiAggression >= 0 and car.aiAggression / 0.95 * 2 - 1 or 0
     local traits = {}
     for name, g in pairs(genes) do
-        local gene = math.seededRandom(name .. car.index) * 2 - 1 + skill * (g.skill or 0) + aggression * (g.aggression or 0)
+        local seed = car.index
+        for i = 1, #name do seed = (seed * 31 + name:byte(i)) % 2^31 end
+        local gene = math.seededRandom(seed) * 2 - 1 + skill * (g.skill or 0) + aggression * (g.aggression or 0)
         traits[name] = g.base + g.spread * math.clamp(gene, -1, 1)
     end
     return traits
